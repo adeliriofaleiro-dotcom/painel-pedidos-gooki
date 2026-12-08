@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<base target="_top">
+<meta charset="UTF-8">
+<meta name="theme-color" content="#1A3C32">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Source+Sans+3:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+{{CSS}}
+</style>
+</head>
+<body data-key="<?= key ?>" data-view="<?= view ?>">
+<div id="painel" class="painel" hidden>
+  <header class="top">
+    <img src="{{LOGO}}" alt="Gooki">
+    <span class="sep"></span>
+    <h1 class="title">Painel de Pedidos</h1>
+    <p class="date" id="data"></p>
+    <span class="net" id="net">Conectando…</span>
+    <button class="hbtn" id="som" type="button">🔇 Ativar som</button>
+    <button class="hbtn novo" id="irCad" type="button">+ Novo pedido</button>
+  </header>
+  <nav class="resumo" id="resumo"></nav>
+  <main class="cols" id="cols"><p class="vazio carregando">Carregando pedidos…</p></main>
+</div>
+
+<div id="cadView" class="cad" hidden>
+  <header class="cad-h">
+    <button class="voltar" id="irPainel" type="button">← Painel</button>
+    <span class="net" id="net2">Conectando…</span>
+    <img src="{{LOGO}}" alt="Gooki">
+    <h1>Novo pedido</h1>
+  </header>
+  <form id="cad" novalidate>
+    <label class="field auto">Data do pedido <small>(automática)</small>
+      <input type="text" id="dataPedido" readonly tabindex="-1">
+    </label>
+    <div class="row">
+      <label class="field">Data da entrega
+        <input type="date" id="dataEnt">
+      </label>
+      <label class="field">Horário
+        <input type="time" id="hora">
+      </label>
+    </div>
+    <label class="field">Nome
+      <input type="text" id="cliente" autocomplete="off" placeholder="Nome do cliente">
+    </label>
+    <label class="field">Telefone
+      <input type="tel" id="contato" autocomplete="off" placeholder="(71) 90000-0000">
+    </label>
+    <div>
+      <div class="block-label">Produtos</div>
+      <div id="prods"></div>
+      <button class="add" id="add" type="button">+ Adicionar produto</button>
+    </div>
+    <div>
+      <div class="block-label">Forma de entrega</div>
+      <div class="forma">
+        <label><input type="radio" name="forma" value="Retirada"> Retirada</label>
+        <label><input type="radio" name="forma" value="Motoboy"> Entrega via motoboy</label>
+      </div>
+    </div>
+    <div id="msg" class="msg" hidden></div>
+    <button class="save" id="save" type="submit">Salvar pedido</button>
+  </form>
+</div>
+<div id="toast" class="toast" hidden></div>
+
+<script>
+(function () {
+  'use strict';
+  var KEY = document.body.getAttribute('data-key');
+  var VIEW = document.body.getAttribute('data-view');
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ================= Store: google.script.run -> planilha =================
+  function call(fn) {
+    var args = [].slice.call(arguments, 1);
+    return new Promise(function (res, rej) {
+      var r = google.script.run.withSuccessHandler(res).withFailureHandler(rej);
+      r[fn].apply(r, [KEY].concat(args));
+    });
+  }
+  var Store = {
+    POLL_MS: 10000, pending: 0, listeners: [], last: '',
+    emit: function (orders) {
+      var s = JSON.stringify(orders); if (s === Store.last) return; Store.last = s;
+      Store.listeners.forEach(function (fn) { try { fn(JSON.parse(s)); } catch (e) { console.error(e); } });
+    },
+    refresh: function () {
+      if (Store.pending) return Promise.resolve();
+      return call('apiList').then(function (o) { setNet(true); if (!Store.pending) Store.emit(o); })
+        .catch(function (e) { setNet(false); console.warn(e); });
+    },
+    add: function (o) {
+      Store.pending++;
+      return call('apiAdd', o).then(function (r) { Store.pending--; setNet(true); Store.emit(r.orders); return r; },
+        function (e) { Store.pending--; throw e; });
+    },
+    setStatus: function (id, status) {
+      Store.pending++;
+      return call('apiSetStatus', id, status).then(function (o) { Store.pending--; setNet(true); Store.emit(o); },
+        function (e) { Store.pending--; throw e; });
+    },
+    subscribe: function (fn) { Store.listeners.push(fn); }
+  };
+  window.GookiStore = Store;
+
+  function setNet(on) {
+    ['net', 'net2'].forEach(function (id) {
+      var el = $(id); el.classList.toggle('off', !on); el.textContent = on ? 'Online' : 'Sem conexão';
+    });
+  }
+  function toast(t) { var el = $('toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { el.hidden = true; }, 5000); }
+  function errMsg(e) { return String((e && e.message) || e || 'Erro').replace(/^Exception:\s*/, ''); }
+
+  // ================= Painel =================
+  var COLS = [
+    { id: 'recebido', nome: 'Recebido', acao: 'Iniciar produção', prox: 'producao' },
+    { id: 'producao', nome: 'Em produção', acao: 'Marcar pronto', prox: 'pronto', volta: 'recebido' },
+    { id: 'pronto', nome: 'Pronto', acao: 'Marcar entregue', prox: 'entregue', volta: 'producao' },
+    { id: 'entregue', nome: 'Entregue', nota: 'só as entregas de hoje', volta: 'pronto' }
+  ];
+  var known = null, orders = [], audio = null, somOn = false;
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function p2(n) { return ('0' + n).slice(-2); }
+  function entregaDate(o) { if (!o.entrega) return null; var m = o.entrega.split(/[-T:]/); return new Date(+m[0], m[1] - 1, +m[2], +m[3], +m[4]); }
+  function fmt(o) {
+    var d = entregaDate(o); if (!d) return 'Entrega: sem data';
+    return 'Entrega: ' + p2(d.getDate()) + '/' + p2(d.getMonth() + 1) + (o.semHora ? ' · sem horário' : ' · ' + p2(d.getHours()) + ':' + p2(d.getMinutes()));
+  }
+  function sameDay(a, b) { return a.toDateString() === b.toDateString(); }
+  function isLate(o) { var d = entregaDate(o); return (o.status === 'recebido' || o.status === 'producao') && !!d && d < new Date(); }
+  function deliveredAt(o) { return o.entregueEm ? new Date(o.entregueEm) : entregaDate(o); }
+  function byEntrega(a, b) {
+    var x = entregaDate(a), y = entregaDate(b);
+    if (!x && !y) return 0; if (!x) return 1; if (!y) return -1; return x - y;
+  }
+
+  function beep() {
+    if (!somOn || !audio) return;
+    try {
+      [0, 0.22].forEach(function (t, i) {
+        var o = audio.createOscillator(), g = audio.createGain(), s = audio.currentTime + t;
+        o.type = 'sine'; o.frequency.value = i ? 1175 : 880;
+        g.gain.setValueAtTime(0.0001, s); g.gain.exponentialRampToValueAtTime(0.4, s + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, s + 0.2);
+        o.connect(g); g.connect(audio.destination); o.start(s); o.stop(s + 0.22);
+      });
+    } catch (e) { console.warn(e); }
+  }
+  function toggleSom() {
+    var btn = $('som');
+    if (somOn) { somOn = false; btn.textContent = '🔇 Ativar som'; btn.classList.remove('on'); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { btn.textContent = 'Sem áudio'; return; }
+    audio = audio || new AC(); if (audio.resume) audio.resume();
+    somOn = true; btn.textContent = '🔊 Som ativado'; btn.classList.add('on'); beep();
+  }
+
+  function card(o, col, isNext) {
+    var late = isLate(o), cls = 'card' + (isNext ? ' next' : '') + (late ? ' late' : '') + (o._nova ? ' nova' : '');
+    var tags = (isNext ? '<span class="tag-proximo">Próximo</span>' : '') + (late ? '<span class="tag-late">ATRASADO</span>' : '');
+    var forma = o.forma ? '<span class="forma-tag">' + (o.forma === 'Motoboy' ? '🛵 Motoboy' : '🏪 Retirada') + '</span>' : '';
+    var h = '<article class="' + cls + '" data-id="' + esc(o.id) + '">' + (tags ? '<div class="tags">' + tags + '</div>' : '') +
+      '<h2 class="who">' + esc(o.cliente) + '</h2><div class="items">' +
+      o.itens.map(function (i) { return '<div>' + esc(i.nome) + (i.qtd ? ' × ' + i.qtd : '') + '</div>'; }).join('') + '</div>' +
+      '<p class="meta">' + fmt(o) + '</p>' +
+      '<p class="sub">' + forma + (o.contato ? '<a class="tel" href="tel:' + esc(o.contato.replace(/[^\d+]/g, '')) + '">' + esc(o.contato) + '</a>' : '') + '</p>';
+    if (col.prox) h += '<button class="btn btn-' + col.id + '" type="button" data-act="avanca" data-to="' + col.prox + '">' + col.acao + '</button>';
+    else h += '<div class="status">Entregue</div>';
+    if (col.volta) h += '<button class="undo" type="button" data-act="volta" data-to="' + col.volta + '">↩ Voltar etapa</button>';
+    return h + '</article>';
+  }
+
+  function render() {
+    var root = $('cols'), scroll = {}, sx = root.scrollLeft, today = new Date(), chips = [];
+    [].forEach.call(root.querySelectorAll('.cards'), function (c) { scroll[c.dataset.col] = c.scrollTop; });
+    var html = COLS.map(function (col) {
+      var list = orders.filter(function (o) { return o.status === col.id; });
+      if (col.id === 'entregue') {
+        list = list.filter(function (o) { var d = deliveredAt(o); return d && sameDay(d, today); })
+          .sort(function (a, b) { return deliveredAt(b) - deliveredAt(a); });
+      } else list.sort(byEntrega);
+      var late = list.filter(isLate).length;
+      chips.push('<button type="button" class="chip chip-' + col.id + '" data-go="' + col.id + '">' + col.nome + ' <b data-chip="' + col.id + '">' + list.length + '</b>' + (late ? ' <i>' + late + ' atras.</i>' : '') + '</button>');
+      var cards = list.map(function (o, i) { return card(o, col, col.id !== 'entregue' && i === 0); }).join('') || '<p class="vazio">Nenhum pedido</p>';
+      return '<section class="col col-' + col.id + '" data-col="' + col.id + '"><div class="col-h">' + col.nome +
+        ' <span class="badge" data-count="' + col.id + '">' + list.length + '</span></div>' +
+        (col.nota ? '<p class="col-note">' + col.nota + '</p>' : '') + '<div class="cards" data-col="' + col.id + '">' + cards + '</div></section>';
+    }).join('');
+    root.innerHTML = html; root.scrollLeft = sx;
+    $('resumo').innerHTML = chips.join('');
+    [].forEach.call(root.querySelectorAll('.cards'), function (c) { c.scrollTop = scroll[c.dataset.col] || 0; });
+  }
+
+  function onData(list) {
+    list.forEach(function (o) { o._nova = false; });
+    if (known) {
+      var novos = list.filter(function (o) { return !known[o.id]; });
+      novos.forEach(function (o) { o._nova = true; });
+      if (novos.length) beep();
+    }
+    known = {}; list.forEach(function (o) { known[o.id] = 1; });
+    orders = list; render();
+  }
+  function dataExtenso() {
+    var s = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    $('data').textContent = s.charAt(0).toUpperCase() + s.slice(1);
+  }
+  function move(id, to) {
+    var o = orders.filter(function (x) { return x.id === id; })[0]; if (!o) return;
+    var prev = { status: o.status, entregueEm: o.entregueEm };
+    o.status = to; o.entregueEm = to === 'entregue' ? new Date().toISOString() : ''; render(); // otimista
+    Store.setStatus(id, to).catch(function (e) {
+      o.status = prev.status; o.entregueEm = prev.entregueEm; render();
+      toast('Não salvou: ' + errMsg(e) + ' Tente de novo.');
+    });
+  }
+
+  // ================= Cadastro =================
+  var CATALOGO = ['Panetone 200 g', 'Chocotone 100 g', 'Kit mini coxinha 20 un', 'Kit mini pastel 20 un', 'Cuca de banana', 'Bolo chocolatudo'];
+  function addProd() {
+    var d = document.createElement('div'); d.className = 'prod';
+    var opts = CATALOGO.map(function (p) { return '<option>' + p + '</option>'; }).join('');
+    d.innerHTML = '<select class="sel" aria-label="Produto">' + opts + '<option value="__outro">Outro (digitar)…</option></select>' +
+      '<input type="text" class="outro" placeholder="Nome do produto" hidden>' +
+      '<button type="button" class="rm">Remover</button>' +
+      '<div class="qty"><button type="button" class="menos" aria-label="menos">−</button><span class="n">1</span><button type="button" class="mais" aria-label="mais">+</button></div>';
+    var sel = d.querySelector('.sel'), outro = d.querySelector('.outro'), n = d.querySelector('.n');
+    sel.addEventListener('change', function () { outro.hidden = sel.value !== '__outro'; if (!outro.hidden) outro.focus(); });
+    d.querySelector('.menos').addEventListener('click', function () { n.textContent = Math.max(1, +n.textContent - 1); });
+    d.querySelector('.mais').addEventListener('click', function () { n.textContent = Math.min(99, +n.textContent + 1); });
+    d.querySelector('.rm').addEventListener('click', function () { if ($('prods').children.length > 1) d.remove(); });
+    $('prods').appendChild(d);
+  }
+  function msg(t, ok) { var m = $('msg'); m.hidden = false; m.textContent = t; m.className = 'msg ' + (ok ? 'ok' : 'bad'); }
+  function hoje() { var h = new Date(); return h.getFullYear() + '-' + p2(h.getMonth() + 1) + '-' + p2(h.getDate()); }
+  function resetForm() {
+    $('cliente').value = ''; $('contato').value = ''; $('prods').innerHTML = ''; addProd(); $('hora').value = '';
+    [].forEach.call(document.querySelectorAll('input[name=forma]'), function (r) { r.checked = false; r.parentNode.classList.remove('on'); });
+    $('dataPedido').value = new Date().toLocaleDateString('pt-BR');
+  }
+  function initCad() {
+    addProd(); $('dataEnt').value = hoje(); $('dataPedido').value = new Date().toLocaleDateString('pt-BR');
+    $('add').addEventListener('click', addProd);
+    [].forEach.call(document.querySelectorAll('input[name=forma]'), function (r) {
+      r.addEventListener('change', function () {
+        [].forEach.call(document.querySelectorAll('.forma label'), function (l) { l.classList.toggle('on', l.querySelector('input').checked); });
+      });
+    });
+    $('cad').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var cliente = $('cliente').value.trim(), contato = $('contato').value.trim();
+      var itens = [].map.call($('prods').children, function (d) {
+        var s = d.querySelector('.sel').value;
+        return { nome: s === '__outro' ? d.querySelector('.outro').value.trim() : s, qtd: +d.querySelector('.n').textContent };
+      }).filter(function (i) { return i.nome; });
+      if (!cliente) return msg('Informe o nome do cliente.', false);
+      if (!itens.length) return msg('Informe pelo menos um produto.', false);
+      if (!$('dataEnt').value || !$('hora').value) return msg('Informe a data e o horário de entrega.', false);
+      var f = document.querySelector('input[name=forma]:checked');
+      if (!f) return msg('Escolha a forma de entrega.', false);
+      var btn = $('save'); btn.disabled = true; btn.textContent = 'Salvando…'; msg('Salvando na planilha…', true);
+      Store.add({ forma: f.value, cliente: cliente, contato: contato, itens: itens, entrega: $('dataEnt').value + 'T' + $('hora').value })
+        .then(function () { msg('Pedido de ' + cliente + ' salvo! Foi para “Recebido”.', true); resetForm(); })
+        .catch(function (e) { msg('Não salvou: ' + errMsg(e) + ' Confira a internet e toque em Salvar de novo.', false); })
+        .then(function () { btn.disabled = false; btn.textContent = 'Salvar pedido'; });
+    });
+  }
+
+  function show(v) { $('painel').hidden = v !== 'painel'; $('cadView').hidden = v !== 'cadastro'; window.scrollTo(0, 0); if (v === 'painel') render(); }
+
+  function init() {
+    dataExtenso(); initCad();
+    $('som').addEventListener('click', toggleSom);
+    $('irCad').addEventListener('click', function () { show('cadastro'); });
+    $('irPainel').addEventListener('click', function () { show('painel'); });
+    $('resumo').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-go]'); if (!b) return;
+      var s = document.querySelector('.col[data-col="' + b.dataset.go + '"]'); if (s) s.scrollIntoView({ behavior: 'smooth', inline: 'start', block: 'nearest' });
+    });
+    $('cols').addEventListener('click', function (ev) {
+      var b = ev.target.closest('button[data-act]'); if (!b) return;
+      move(b.closest('.card').dataset.id, b.dataset.to);
+    });
+    Store.subscribe(onData);
+    show(VIEW);
+    Store.refresh();
+    setInterval(Store.refresh, Store.POLL_MS);
+    setInterval(function () { dataExtenso(); render(); }, 30000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) Store.refresh(); });
+  }
+  init();
+})();
+</script>
+</body>
+</html>
