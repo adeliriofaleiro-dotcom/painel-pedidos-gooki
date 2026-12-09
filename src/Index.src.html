@@ -66,6 +66,14 @@
     <button class="save" id="save" type="submit">Salvar pedido</button>
   </form>
 </div>
+<div id="pairView" class="pair" hidden>
+  <img src="{{LOGO}}" alt="Gooki">
+  <h1>Código de liberação</h1>
+  <p>Este aparelho ainda não está liberado. Peça o código para a Ariane e digite aqui.</p>
+  <input id="pairCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="000000" aria-label="Código de liberação">
+  <button id="pairBtn" class="save" type="button">🔓 Liberar este aparelho</button>
+  <div id="pairMsg" class="pair-msg" role="alert"></div>
+</div>
 <div id="toast" class="toast" hidden></div>
 
 <script>
@@ -270,7 +278,7 @@
     });
   }
 
-  function show(v) { $('painel').hidden = v !== 'painel'; $('cadView').hidden = v !== 'cadastro'; window.scrollTo(0, 0); if (v === 'painel') render(); }
+  function show(v) { $('pairView').hidden = true; $('painel').hidden = v !== 'painel'; $('cadView').hidden = v !== 'cadastro'; window.scrollTo(0, 0); if (v === 'painel') render(); }
 
   function init() {
     dataExtenso(); initCad();
