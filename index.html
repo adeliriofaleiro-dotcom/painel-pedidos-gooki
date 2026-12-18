@@ -123,6 +123,17 @@ form#cad input, form#cad select { height: 52px; border: 2px solid #C4A35A; borde
 .pair .save { margin-top: 16px; min-height: 72px; font-size: 24px; width: 100% }
 .pair-msg { margin-top: 14px; min-height: 28px; font-size: 20px; font-weight: 700; color: #C0392B }
 
+/* ---------- pedido cancelado (cancelado só pela Ariane no Gestão) ---------- */
+.col-cancelado { background: #FDF2F0; border: 2px solid #E8B4AD; } .col-cancelado .col-h { background: #B8382B; }
+.card.cancelado { background: #FDF2F0; border: 2px solid #E8B4AD; }
+.card.cancelado .who, .card.cancelado .items { text-decoration: line-through; text-decoration-color: #B8382B; }
+.selo-cancelado { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; background: #FDE8E5; color: #B8382B; border: 1px solid #E8B4AD; font-size: 15px; font-weight: 600; padding: 4px 10px; border-radius: 999px; margin-bottom: 5px; }
+.selo-cancelado i { width: 10px; height: 10px; border-radius: 50%; background: #B8382B; display: inline-block; animation: pcPulso 1.6s ease-in-out infinite; }
+@keyframes pcPulso { 0%, 100% { box-shadow: 0 0 0 0 rgba(184,56,43,.45); opacity: 1; } 50% { box-shadow: 0 0 0 6px rgba(184,56,43,0); opacity: .65; } }
+@media (prefers-reduced-motion: reduce) { .selo-cancelado i { animation: none; } }
+.card .cancel-info { font-size: 15px; font-weight: 500; color: #B8382B; margin: 0 0 6px; }
+.card .nao-fazer { min-height: 44px; border-radius: 11px; background: #FDE8E5; color: #B8382B; border: 1px solid #E8B4AD; font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px 8px; }
+.chip-cancelado { border-color: #E8B4AD !important; color: #B8382B !important; }
 </style>
 </head>
 <body>
@@ -270,7 +281,8 @@ form#cad input, form#cad select { height: 52px; border: 2px solid #C4A35A; borde
     },
     refresh: function () {
       if (Store.pending) return Promise.resolve();
-      return call('apiList').then(function (o) { setNet(true); if (!Store.pending) Store.emit(o); })
+      buscarCancelados();
+      return call('apiList').then(function (o) { setNet(true); ultimos = o; if (!Store.pending) Store.emit(o); })
         .catch(function (e) { setNet(false); console.warn(e); });
     },
     add: function (o) {
@@ -286,6 +298,22 @@ form#cad input, form#cad select { height: 52px; border: 2px solid #C4A35A; borde
     subscribe: function (fn) { Store.listeners.push(fn); }
   };
   window.GookiStore = Store;
+
+  // Cancelamentos: registro feito só pela Ariane no Gestão (servidor confere a chave dela). Aqui é só leitura.
+  var CANCEL_URL = (window.GOOKI_CANCEL_URL || 'https://pedidos-cancel.gooki.com.br');
+  var cancelados = {}, ultimos = null;
+  function buscarCancelados() {
+    return fetch(CANCEL_URL + '/cancelamentos?t=' + Date.now(), { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || !j.ok || !Array.isArray(j.cancelamentos)) return;
+        var m = {}; j.cancelamentos.forEach(function (c) { if (c && c.id) m[String(c.id)] = c; });
+        var mudou = JSON.stringify(m) !== JSON.stringify(cancelados);
+        cancelados = m;
+        if (mudou && ultimos && !Store.pending) { Store.last = ''; Store.emit(ultimos); }
+      })
+      .catch(function (e) { console.warn(e); });
+  }
 
   function setNet(on) {
     ['net', 'net2'].forEach(function (id) {
@@ -338,6 +366,22 @@ form#cad input, form#cad select { height: 52px; border: 2px solid #C4A35A; borde
     somOn = true; btn.textContent = '🔊 Som ativado'; btn.classList.add('on'); beep();
   }
 
+  function quandoCancelado(c) {
+    var m = String((c && c.cancelado_em_br) || '').match(/^(\d{2}\/\d{2}\/\d{4})\s+(\d{2}:\d{2})/);
+    var quem = (c && c.cancelado_por) || 'Ariane Faleiro';
+    return m ? 'Cancelado por ' + quem + ' em ' + m[1] + ' às ' + m[2] : 'Cancelado por ' + quem;
+  }
+  function cardCancelado(o) {
+    var c = cancelados[String(o.id)] || {};
+    var forma = o.forma ? '<span class="forma-tag">' + (o.forma === 'Motoboy' ? '🛵 Motoboy' : '🏪 Retirada') + '</span>' : '';
+    return '<article class="card cancelado" data-id="' + esc(o.id) + '"><div class="tags"><span class="selo-cancelado"><i aria-hidden="true"></i>Pedido cancelado</span></div>' +
+      '<h2 class="who">' + esc(o.cliente) + '</h2><div class="items">' +
+      o.itens.map(function (i) { return '<div>' + esc(i.nome) + (i.qtd ? ' × ' + i.qtd : '') + '</div>'; }).join('') + '</div>' +
+      '<p class="meta">' + fmt(o) + '</p>' +
+      '<p class="sub">' + forma + '</p>' +
+      '<p class="cancel-info">' + esc(quandoCancelado(c)) + (c.motivo_cancelamento ? ' · ' + esc(c.motivo_cancelamento) : '') + '</p>' +
+      '<div class="nao-fazer">Não produzir nem entregar</div></article>';
+  }
   function card(o, col, isNext) {
     var late = isLate(o), cls = 'card' + (isNext ? ' next' : '') + (late ? ' late' : '') + (o._nova ? ' nova' : '');
     var tags = (isNext ? '<span class="tag-proximo">Próximo</span>' : '') + (late ? '<span class="tag-late">ATRASADO</span>' : '');
@@ -356,7 +400,27 @@ form#cad input, form#cad select { height: 52px; border: 2px solid #C4A35A; borde
   function render() {
     var root = $('cols'), scroll = {}, sx = root.scrollLeft, today = new Date(), chips = [];
     [].forEach.call(root.querySelectorAll('.cards'), function (c) { scroll[c.dataset.col] = c.scrollTop; });
+    var canc = orders.filter(function (o) { return !!cancelados[String(o.id)] || o.status === 'cancelado'; })
+      .sort(function (a, b) { return String((cancelados[String(b.id)] || {}).cancelado_em || '').localeCompare(String((cancelados[String(a.id)] || {}).cancelado_em || '')); });
+    var ativos = orders.filter(function (o) { return !(cancelados[String(o.id)] || o.status === 'cancelado'); });
     var html = COLS.map(function (col) {
+      var ordersAntes = orders; orders = ativos; // cancelados saem das colunas e dos totais ativos
+      try { return colunaHtml(col, today, chips); } finally { orders = ordersAntes; }
+    }).join('');
+    if (canc.length) {
+      chips.push('<button type="button" class="chip chip-cancelado" data-go="cancelado">Pedido cancelado <b data-chip="cancelado">' + canc.length + '</b></button>');
+      html += '<section class="col col-cancelado" data-col="cancelado"><div class="col-h">Pedido cancelado' +
+        ' <span class="badge" data-count="cancelado">' + canc.length + '</span></div>' +
+        '<p class="col-note">Cancelado pela Ariane. Fica no histórico.</p><div class="cards" data-col="cancelado">' + canc.map(cardCancelado).join('') + '</div></section>';
+    }
+    root.style.gridTemplateColumns = 'repeat(' + (canc.length ? 5 : 4) + ', 1fr)';
+    root.innerHTML = html; root.scrollLeft = sx;
+    $('resumo').innerHTML = chips.join('');
+    [].forEach.call(root.querySelectorAll('.cards'), function (c) { c.scrollTop = scroll[c.dataset.col] || 0; });
+  }
+
+  function colunaHtml(col, today, chips) {
+    var html = [COLS.indexOf(col)].map(function (col_i) { col = COLS[col_i];
       var list = orders.filter(function (o) { return o.status === col.id; });
       if (col.id === 'entregue') {
         list = list.filter(function (o) { var d = deliveredAt(o); return d && sameDay(d, today); })
@@ -369,9 +433,7 @@ form#cad input, form#cad select { height: 52px; border: 2px solid #C4A35A; borde
         ' <span class="badge" data-count="' + col.id + '">' + list.length + '</span></div>' +
         (col.nota ? '<p class="col-note">' + col.nota + '</p>' : '') + '<div class="cards" data-col="' + col.id + '">' + cards + '</div></section>';
     }).join('');
-    root.innerHTML = html; root.scrollLeft = sx;
-    $('resumo').innerHTML = chips.join('');
-    [].forEach.call(root.querySelectorAll('.cards'), function (c) { c.scrollTop = scroll[c.dataset.col] || 0; });
+    return html;
   }
 
   function onData(list) {
@@ -390,6 +452,7 @@ form#cad input, form#cad select { height: 52px; border: 2px solid #C4A35A; borde
   }
   function move(id, to) {
     var o = orders.filter(function (x) { return x.id === id; })[0]; if (!o) return;
+    if (cancelados[String(o.id)] || o.status === 'cancelado') { toast('Pedido cancelado pela Ariane. Não produzir nem entregar.'); render(); return; }
     var prev = { status: o.status, entregueEm: o.entregueEm };
     o.status = to; o.entregueEm = to === 'entregue' ? new Date().toISOString() : ''; render(); // otimista
     Store.setStatus(id, to).catch(function (e) {
